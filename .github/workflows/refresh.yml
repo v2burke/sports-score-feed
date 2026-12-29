@@ -1,0 +1,26 @@
+name: Refresh public score feed
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '3,13,23,33,43,53 * * * *'
+permissions:
+  contents: write
+concurrency:
+  group: scoreboard-refresh
+  cancel-in-progress: false
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate normalizers
+        run: python3 -m unittest test_feed.py
+      - name: Refresh only due public score sources
+        run: python3 fetch_scores.py scoreboard.json
+      - name: Publish normalized public data
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add scoreboard.json
+          git diff --quiet --cached || { git commit -m "Refresh public scores"; git push; }
