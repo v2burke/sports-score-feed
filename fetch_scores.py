@@ -4,7 +4,8 @@ from zoneinfo import ZoneInfo
 ET=ZoneInfo("America/New_York")
 ROOT="https://site.api.espn.com/apis/site/v2/sports/"
 STATS="https://statsapi.mlb.com/api/v1/"
-SPORTS=[("NFL","football/nfl",""),("CFB","football/college-football","&groups=80&limit=100"),("EPL","soccer/eng.1",""),("UCL","soccer/uefa.champions",""),("FAC","soccer/eng.fa",""),("EFL","soccer/eng.league_cup",""),("NCAAM","basketball/mens-college-basketball","&groups=50&limit=300"),("NCAAB","baseball/college-baseball","&limit=300")]
+SPORTS=[("NFL","football/nfl",""),("CFB","football/college-football","&groups=80&limit=100"),("EPL","soccer/eng.1",""),("UCL","soccer/uefa.champions",""),("UEL","soccer/uefa.europa",""),("UECL","soccer/uefa.europa.conf",""),("NED","soccer/ned.1",""),("KNVB","soccer/ned.cup",""),("FAC","soccer/eng.fa",""),("EFL","soccer/eng.league_cup",""),("NCAAM","basketball/mens-college-basketball","&groups=50&limit=300"),("NCAAB","baseball/college-baseball","&limit=300")]
+TABLES={"EPL":("eng.1",20),"NED":("ned.1",18),"UCL":("uefa.champions",36),"UEL":("uefa.europa",36),"UECL":("uefa.europa.conf",36)}
 def safe(s,n=100):return str(s or "").strip()[:n]
 def integer(x):
  try:
@@ -78,9 +79,9 @@ def parse_standings(d,l):
   s=integer(d.get("season",{}).get("year"))
   for r in d["children"]:
    for e in r.get("standings",{}).get("entries",[]):
-    id=e.get("team",{}).get("id");n=integer(next((stat.get("value") for stat in e.get("stats",[]) if stat.get("name")==("rank" if l=="EPL" else "playoffSeed")),None))
-    if id and s and n and 1<=n<=(20 if l=="EPL" else 16):
-     if l=="EPL":out[str(id)]={"type":"table","n":n,"season":s}
+    id=e.get("team",{}).get("id");n=integer(next((stat.get("value") for stat in e.get("stats",[]) if stat.get("name")==("rank" if l in TABLES else "playoffSeed")),None))
+    if id and s and n and 1<=n<=(TABLES[l][1] if l in TABLES else 16):
+     if l in TABLES:out[str(id)]={"type":"table","n":n,"season":s}
      elif r.get("abbreviation") in ("AFC","NFC"):out[str(id)]={"type":"conference","n":n,"group":r["abbreviation"],"season":s}
  return out
 def day_list(now):
@@ -132,11 +133,11 @@ def collect(now,old,fetcher=fetch):
  # Only standings for leagues in published schedule; cache two hours.
  maps={};seasons={}
  for g in games:
-  if g["season"] and g["league"] in ("NFL","EPL","MLB","MiLB"):seasons[g["league"]]=g["season"]
+  if g["season"] and g["league"] in ("NFL","MLB","MiLB",*TABLES):seasons[g["league"]]=g["season"]
  for l,season in seasons.items():
   v=old.get("standings",{}).get(l);age=(stamp-v.get("stamp",0))/60000 if v else 1e9
   if v and v.get("season")==season and age<120:maps[l]=v;continue
-  u=("https://site.api.espn.com/apis/v2/sports/"+("football/nfl" if l=="NFL" else "soccer/eng.1")+"/standings" if l in ("NFL","EPL") else STATS+"standings?leagueId="+("103,104" if l=="MLB" else "113")+"&season="+str(season)+"&standingsTypes=regularSeason")
+  u=("https://site.api.espn.com/apis/v2/sports/"+("football/nfl" if l=="NFL" else "soccer/"+TABLES[l][0])+"/standings" if l in ("NFL",*TABLES) else STATS+"standings?leagueId="+("103,104" if l=="MLB" else "113")+"&season="+str(season)+"&standingsTypes=regularSeason")
   try:maps[l]={"stamp":stamp,"season":season,"places":parse_standings(fetcher(u),l)}
   except Exception:
    if v and v.get("season")==season and age<48*60:maps[l]=v
