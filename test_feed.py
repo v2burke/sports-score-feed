@@ -14,4 +14,10 @@ class TestFeed(unittest.TestCase):
   self.assertEqual(parse_standings(d,'NFL'),{'6':{'type':'conference','n':13,'group':'NFC','season':2026}})
  def test_day_list(self):self.assertEqual(day_list(dt.datetime(2026,12,31,23,tzinfo=dt.timezone.utc)),['2026-12-30','2026-12-31','2027-01-01'])
  def test_dedup_preserves_latest(self):self.assertEqual(merge_games([{'games':[{'id':'a','stamp':1}]},{'games':[{'id':'a','stamp':2}]}]),[{'id':'a','stamp':2}])
+ def test_european_sources(self):
+  from fetch_scores import SPORTS
+  self.assertTrue({('NED','soccer/ned.1',''),('KNVB','soccer/ned.cup',''),('UEL','soccer/uefa.europa',''),('UECL','soccer/uefa.europa.conf','')}.issubset(set(SPORTS)))
+ def test_uefa_league_phase_rank(self):
+  d={'season':{'year':2026},'children':[{'name':'League Phase','standings':{'entries':[{'team':{'id':'140'},'stats':[{'name':'rank','value':25}]}]}}]}
+  self.assertEqual(parse_standings(d,'UEL'),{'140':{'type':'table','n':25,'season':2026}})
 if __name__=='__main__':unittest.main()
