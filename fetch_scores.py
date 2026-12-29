@@ -45,7 +45,7 @@ def parse_espn(data,l,stamp):
   if any(not sides.get(v,{}).get("team") for v in ("away","home")):continue
   def convert(x):return team(x["team"],x.get("score"),x.get("curatedRank",{}).get("current"),next((r.get("summary") for r in x.get("records",[]) if r.get("type")=="total" or r.get("name")=="overall"),None))
   ty=c.get("status",{}).get("type") or e.get("status",{}).get("type") or {};detail=ty.get("shortDetail") or ty.get("description") or ty.get("name") or "Unknown";state=safe_state(ty.get("state"),safe(ty.get("name"))+" "+detail)
-  id=str(e.get("id") or c.get("id") or "");url=next((safe_link(x.get("href"),id) for x in e.get("links",[]) if "summary" in x.get("rel",[]) and safe_link(x.get("href"),id)),None)
+  id=str(e.get("id") or c.get("id") or "");url=next((safe_link(x.get("href"),id) for x in e.get("links",[]) if "summary" in x.get("rel",[]) and safe_link(x.get("href"),id)),None) or next((safe_link(x.get("href"),id) for x in e.get("links",[]) if safe_link(x.get("href"),id)),None)
   g=game(l,id,c.get("date") or e.get("date"),convert(sides["away"]),convert(sides["home"]),state,detail,stamp,e.get("season",{}).get("year"),url,any(re.search(r"playoff|championship|final|bowl",x.get("headline",""),re.I) for x in c.get("notes",[])))
   if g:out.append(g)
  return out
