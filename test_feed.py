@@ -57,7 +57,8 @@ class TestPostgame(unittest.TestCase):
   def get(u):return doc if u.endswith("/rankings") else self.table()
   r=self.f.tables([self.game("CFB:1")],{},self.at,get)["CFB"]
   self.assertEqual(r["places"],{});self.assertEqual(r["poll"]["ranks"]["19"],3)
-  doc["rankings"].pop();self.assertEqual(self.f.poll_data(doc,2026,self.at)["label"],"Coaches")
+  doc["rankings"].pop()
+  with self.assertRaises(ValueError):self.f.poll_data(doc,2026,self.at)
   doc["rankings"].pop()
   with self.assertRaises(ValueError):self.f.poll_data(doc,2026,self.at)
   with self.assertRaises(ValueError):self.f.poll_data({"rankings":[poll("AP Top 25",3)]},2026,self.at+40*86400000)
@@ -82,8 +83,15 @@ class TestPostgame(unittest.TestCase):
   d=self.table();d["children"][0]["standings"]["entries"][0]["stats"]=[{"type":"total","name":"overall","summary":"10-4-4"},{"name":"rank","value":3}]
   self.assertEqual(self.f.standing_records(d,"EPL",2026,self.at)["19"]["record"],"10-4-4")
   self.assertEqual(parse_standings(d,"EPL")["19"]["type"],"table")
- def test_college_nonfinal_avoids_standings(self):
+ def test_college_nonfinal_can_fetch_verified_poll(self):
   g=self.game("CFB:8");g["state"]="in"
-  self.assertEqual(self.f.tables([g],{},self.at,lambda _:self.fail("unexpected request")),{})
+  d={"rankings":[{"name":"Playoff Committee Rankings","date":"2026-12-28T08:00Z","season":{"year":2026},"ranks":[{"team":{"id":"19"},"current":7}]},{"name":"College Football Playoff Seedings","date":"2026-12-28T08:00Z","season":{"year":2026},"ranks":[{"team":{"id":"19"},"current":5}]}]}
+  calls=[]
+  def fetch(url):
+   calls.append(url);return d if url.endswith("/rankings") else self.table()
+  a=self.f.tables([g],{},self.at,fetch)["CFB"]
+  self.assertEqual(a["poll"]["label"],"CFP");self.assertEqual(a["poll"]["ranks"]["19"],7)
+  self.assertEqual(a["bracket"]["label"],"SEED");self.assertEqual(a["bracket"]["ranks"]["19"],5)
+  self.assertEqual(len(calls),2)
 
 if __name__=='__main__':unittest.main()
