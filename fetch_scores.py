@@ -7,8 +7,8 @@ ET=ZoneInfo("America/New_York")
 ROOT="https://site.api.espn.com/apis/site/v2/sports/"
 STATS="https://statsapi.mlb.com/api/v1/"
 NCAA_AP="https://www.ncaa.com/rankings/basketball-men/d1/di-mens-basketball-associated-press"
-SPORTS=[("NFL","football/nfl",""),("CFB","football/college-football","&groups=80&limit=100"),("EPL","soccer/eng.1",""),("LIGA","soccer/esp.1",""),("BUND","soccer/ger.1",""),("ITA","soccer/ita.1",""),("L1","soccer/fra.1",""),("MLS","soccer/usa.1",""),("UCL","soccer/uefa.champions",""),("UEL","soccer/uefa.europa",""),("UECL","soccer/uefa.europa.conf",""),("NED","soccer/ned.1",""),("KNVB","soccer/ned.cup",""),("FAC","soccer/eng.fa",""),("EFL","soccer/eng.league_cup",""),("NCAAM","basketball/mens-college-basketball","&groups=50&limit=300"),("NCAAB","baseball/college-baseball","&limit=300")]
-TABLES={"EPL":("eng.1",20),"LIGA":("esp.1",20),"BUND":("ger.1",18),"ITA":("ita.1",20),"L1":("fra.1",18),"MLS":("usa.1",30),"NED":("ned.1",18),"UCL":("uefa.champions",36),"UEL":("uefa.europa",36),"UECL":("uefa.europa.conf",36)}
+SPORTS=[("NFL","football/nfl",""),("CFB","football/college-football","&groups=80&limit=100"),("EPL","soccer/eng.1",""),("CHAMP","soccer/eng.2",""),("LGE1","soccer/eng.3",""),("LGE2","soccer/eng.4",""),("CDR","soccer/esp.copa_del_rey",""),("SEG","soccer/esp.2",""),("SUPESP","soccer/esp.super_cup",""),("DFB","soccer/ger.dfb_pokal",""),("BUND2","soccer/ger.2",""),("COPPA","soccer/ita.coppa_italia",""),("SERB","soccer/ita.2",""),("CDF","soccer/fra.coupe_de_france",""),("L2","soccer/fra.2",""),("EERSTE","soccer/ned.2",""),("USOC","soccer/usa.open",""),("USLC","soccer/usa.usl.1",""),("LIGA","soccer/esp.1",""),("BUND","soccer/ger.1",""),("ITA","soccer/ita.1",""),("L1","soccer/fra.1",""),("MLS","soccer/usa.1",""),("UCL","soccer/uefa.champions",""),("UEL","soccer/uefa.europa",""),("UECL","soccer/uefa.europa.conf",""),("NED","soccer/ned.1",""),("KNVB","soccer/ned.cup",""),("FAC","soccer/eng.fa",""),("EFL","soccer/eng.league_cup",""),("NCAAM","basketball/mens-college-basketball","&groups=50&limit=300"),("NCAAB","baseball/college-baseball","&limit=300")]
+TABLES={"EPL":("eng.1",20),"CHAMP":("eng.2",24),"LGE1":("eng.3",24),"LGE2":("eng.4",24),"SEG":("esp.2",22),"BUND2":("ger.2",18),"SERB":("ita.2",20),"L2":("fra.2",18),"EERSTE":("ned.2",20),"USLC":("usa.usl.1",30),"LIGA":("esp.1",20),"BUND":("ger.1",18),"ITA":("ita.1",20),"L1":("fra.1",18),"MLS":("usa.1",30),"NED":("ned.1",18),"UCL":("uefa.champions",36),"UEL":("uefa.europa",36),"UECL":("uefa.europa.conf",36)}
 def safe(s,n=100):return str(s or "").strip()[:n]
 def integer(x):
  try:
@@ -105,7 +105,7 @@ def parse_standings(d,l):
    for e in r.get("standings",{}).get("entries",[]):
     id=e.get("team",{}).get("id");n=integer(next((stat.get("value") for stat in e.get("stats",[]) if stat.get("name")==("rank" if l in TABLES else "playoffSeed")),None))
     if id and s and n and 1<=n<=(TABLES[l][1] if l in TABLES else 16):
-     if l=="MLS":
+     if l in ("MLS","USLC"):
       if r.get("abbreviation") in ("East","West"):out[str(id)]={"type":"conference","n":n,"group":r["abbreviation"],"season":s}
      elif l in TABLES:out[str(id)]={"type":"table","n":n,"season":s}
      elif r.get("abbreviation") in ("AFC","NFC"):out[str(id)]={"type":"conference","n":n,"group":r["abbreviation"],"season":s}
