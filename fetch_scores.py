@@ -1,9 +1,12 @@
 """Aggregate public sports facts; no client or personal data."""
 import datetime as dt, json, pathlib, re, sys, time, urllib.request, concurrent.futures
 from zoneinfo import ZoneInfo
+from html.parser import HTMLParser
+import unicodedata
 ET=ZoneInfo("America/New_York")
 ROOT="https://site.api.espn.com/apis/site/v2/sports/"
 STATS="https://statsapi.mlb.com/api/v1/"
+NCAA_AP="https://www.ncaa.com/rankings/basketball-men/d1/di-mens-basketball-associated-press"
 SPORTS=[("NFL","football/nfl",""),("CFB","football/college-football","&groups=80&limit=100"),("EPL","soccer/eng.1",""),("UCL","soccer/uefa.champions",""),("UEL","soccer/uefa.europa",""),("UECL","soccer/uefa.europa.conf",""),("NED","soccer/ned.1",""),("KNVB","soccer/ned.cup",""),("FAC","soccer/eng.fa",""),("EFL","soccer/eng.league_cup",""),("NCAAM","basketball/mens-college-basketball","&groups=50&limit=300"),("NCAAB","baseball/college-baseball","&limit=300")]
 TABLES={"EPL":("eng.1",20),"NED":("ned.1",18),"UCL":("uefa.champions",36),"UEL":("uefa.europa",36),"UECL":("uefa.europa.conf",36)}
 def safe(s,n=100):return str(s or "").strip()[:n]
@@ -49,6 +52,12 @@ def parse_espn(data,l,stamp):
   id=str(e.get("id") or c.get("id") or "");url=next((safe_link(x.get("href"),id) for x in e.get("links",[]) if "summary" in x.get("rel",[]) and safe_link(x.get("href"),id)),None) or next((safe_link(x.get("href"),id) for x in e.get("links",[]) if safe_link(x.get("href"),id)),None)
   g=game(l,id,c.get("date") or e.get("date"),convert(sides["away"]),convert(sides["home"]),state,detail,stamp,e.get("season",{}).get("year"),url,any(re.search(r"playoff|championship|final|bowl",x.get("headline",""),re.I) for x in c.get("notes",[])))
   if g:
+   phase=integer(e.get("season",{}).get("type"))
+   notes=" ".join(str(x.get("headline","")) for x in c.get("notes",[]))
+   if phase==3 and l=="NCAAM" and re.search(r"NCAA Men's Basketball Championship",notes,re.I):
+    g["tournament"]="NCAA"
+   elif phase==3 and l=="CFB" and re.search(r"College Football Playoff|\bCFP\b",notes,re.I):
+    g["tournament"]="CFP"
    if state=="post" and ty.get("completed") is True:
     g["confirmed"]=True
     g["phase"]=integer(e.get("season",{}).get("type"))
@@ -130,18 +139,65 @@ def standing_records(d,l,season,stamp):
  if not out:raise ValueError("Missing overall records")
  return out
 
-def poll_data(doc,season,stamp):
- # AP first; ESPN may publish only Coaches for basketball. No CFP seeds.
- for name,label in [("AP Top 25","AP"),("Coaches Poll","Coaches")]:
+def poll_data(doc,season,stamp,l="NCAAM",bracket=False):
+ # The selection committee ranking and bracket seeds are different data.
+ prefs=[("College Football Playoff Seedings","SEED")] if bracket and l=="CFB" else ([("Playoff Committee Rankings","CFP"),("AP Top 25","AP")] if l=="CFB" else [("AP Top 25","AP")])
+ for name,label in prefs:
   for p in doc.get("rankings",[]):
-   date=epoch(p.get("date"))
-   if p.get("name")!=name or not date or not stamp-35*86400000<=date<=stamp or integer(p.get("season",{}).get("year"))!=season:continue
+   date=epoch(p.get("date"));max_age=(70 if label in ("CFP","SEED") else 35)*86400000
+   if p.get("name")!=name or not date or not stamp-max_age<=date<=stamp or integer(p.get("season",{}).get("year"))!=season:continue
    ranks={}
    for e in p.get("ranks",[]):
     k=str(e.get("team",{}).get("id",""));n=integer(e.get("current"))
-    if k.isdigit() and n and 1<=n<=25:ranks[k]=n
-   if ranks:return {"label":label,"date":date,"ranks":ranks,"stamp":stamp,"season":season}
- raise ValueError("No supported poll")
+    if k.isdigit() and n and 1<=n<=(12 if label=="SEED" else 25):ranks[k]=n
+   if ranks:return {"label":label,"date":date,"ranks":ranks,"stamp":stamp,"season":season,"source":"ESPN rankings"}
+ raise ValueError("No supported AP/CFP ranking")
+class NCAAAPParser(HTMLParser):
+ def __init__(self):
+  super().__init__();self.table=False;self.row=None;self.cell=None;self.rows=[]
+ def handle_starttag(self,tag,attrs):
+  if tag=="table" and "sticky" in dict(attrs).get("class","").split():self.table=True
+  if self.table and tag=="tr":self.row=[]
+  if self.table and self.row is not None and tag in ("td","th"):self.cell=[]
+ def handle_data(self,data):
+  if self.cell is not None:self.cell.append(data)
+ def handle_endtag(self,tag):
+  if self.table and tag in ("td","th") and self.cell is not None:
+   self.row.append(" ".join("".join(self.cell).split()));self.cell=None
+  if self.table and tag=="tr" and self.row is not None:self.rows.append(self.row);self.row=None
+  if tag=="table" and self.table:self.table=False
+def name_key(value):
+ return re.sub(r"[^a-z0-9]","",unicodedata.normalize("NFKD",str(value)).encode("ascii","ignore").decode().lower())
+def ncaa_ap(html,standings,season,stamp):
+ if not isinstance(html,str) or "Associated Press" not in html and "associated press" not in html.lower():raise ValueError("Not AP")
+ date_match=re.search(r'"article_published_time":"([^"]+)"',html,re.I)
+ date=epoch(date_match.group(1)) if date_match else None
+ if not date or not stamp-35*86400000<=date<=stamp:raise ValueError("AP date unavailable")
+ pub=dt.datetime.fromtimestamp(date/1000,dt.timezone.utc)
+ if (pub.year+int(pub.month>=7))!=season or standings.get("season",{}).get("year")!=season:raise ValueError("AP season mismatch")
+ p=NCAAAPParser();p.feed(html)
+ if not p.rows or p.rows[0]!=["RANK","SCHOOL","POINTS","RECORD","PREVIOUS RANKING"]:raise ValueError("AP table headers")
+ data=[r for r in p.rows[1:] if len(r)==5 and re.fullmatch(r"T?\d{1,2}",r[0])]
+ if len(data)!=25:raise ValueError("AP expected 25 rows")
+ idx={}
+ for entry in rows(standings):
+  t=entry.get("team",{});ident=str(t.get("id",""))
+  if not ident.isdigit():continue
+  for label in [t.get("location"),t.get("shortDisplayName"),t.get("displayName")]:
+   if label:idx.setdefault(name_key(label),set()).add(ident)
+ aliases={"miamifl":"miami","connecticut":"uconn","northcarolinastate":"ncstate","stjohnsny":"stjohns","southerncalifornia":"usc","southerncal":"usc"}
+ ranks={};ties=[];unmatched=[]
+ for row in data:
+  rank=int(row[0].lstrip("T"));school=re.sub(r"\s*\(\d+\)\s*$","",row[1]).strip();k=name_key(school)
+  matches=idx.get(k,set())
+  if len(matches)!=1 and k in aliases:matches=idx.get(aliases[k],set())
+  if not 1<=rank<=25 or len(matches)!=1:unmatched.append(school);continue
+  ident=next(iter(matches))
+  if ident in ranks:raise ValueError("duplicate AP team")
+  ranks[ident]=rank
+  if row[0].startswith("T"):ties.append(ident)
+ if len(ranks)<20:raise ValueError("AP matching insufficient")
+ return {"label":"AP","date":date,"stamp":stamp,"season":season,"ranks":ranks,"ties":ties,"source":"NCAA AP Top 25","unmatched":unmatched}
 
 def tables(games,previous,stamp,fetcher):
  maps={};tasks=[]
@@ -150,12 +206,12 @@ def tables(games,previous,stamp,fetcher):
   if not active or l not in ("NFL","MLB","MiLB",*TABLES,*COLLEGE):continue
   season=max(g["season"] for g in active)
   finals=[g for g in active if g["season"]==season and g["state"]=="post" and g.get("confirmed")]
-  if l in COLLEGE and not finals:continue
+  if l=="NCAAB" and not finals:continue
   old=previous.get(l) or {}
   if old.get("season")!=season or not 0<=stamp-old.get("stamp",0)<48*3600000:old={}
   latest=sorted(g["id"] for g in finals)
   age=stamp-old.get("stamp",0)
-  if old and old.get("finals")==latest and age<(15 if latest else 120)*60000 and not old.get("failed"):
+  if old and (l not in ("CFB","NCAAM") or old.get("rankPolicy")==2) and old.get("finals")==latest and age<(15 if latest else 120)*60000 and not old.get("failed"):
    maps[l]=old;continue
   tasks.append((l,season,latest,old))
  def load(task):
@@ -169,11 +225,23 @@ def tables(games,previous,stamp,fetcher):
    d=fetcher(url)
    entry={"season":season,"stamp":stamp,"finals":latest,"places":{} if l in COLLEGE else parse_standings(d,l),"records":standing_records(d,l,season,stamp)}
    if l in ("CFB","NCAAM"):
+    entry["rankPolicy"]=2
     cached=old.get("poll",{})
-    if 0<=stamp-cached.get("stamp",0)<6*3600000:entry["poll"]=cached
+    if old.get("rankPolicy")==2 and cached.get("label") in ("AP","CFP") and 0<=stamp-cached.get("stamp",0)<6*3600000:
+     entry["poll"]=cached
+     if l=="CFB" and old.get("bracket"):entry["bracket"]=old["bracket"]
     else:
-     try:entry["poll"]=poll_data(fetcher(ROOT+COLLEGE[l]+"/rankings"),season,stamp)
+     doc={}
+     try:doc=fetcher(ROOT+COLLEGE[l]+"/rankings")
      except Exception:pass
+     try:entry["poll"]=poll_data(doc,season,stamp,l)
+     except Exception:
+      if l=="NCAAM":
+       try:entry["poll"]=ncaa_ap(fetcher(NCAA_AP),d,season,stamp)
+       except Exception:pass
+     if l=="CFB":
+      try:entry["bracket"]=poll_data(doc,season,stamp,l,True)
+      except Exception:pass
    return l,entry
   except Exception:return l,dict(old,failed=True) if old else None
  with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -194,7 +262,7 @@ def merge_games(rows):
 def fetch(url):
  req=urllib.request.Request(url,headers={"Accept":"application/json","User-Agent":"SportsScoreFeed/1.0"})
  with urllib.request.urlopen(req,timeout=12) as r:
-  return json.loads(r.read(25_000_000))
+  return r.read(1_000_000).decode("utf-8") if url==NCAA_AP else json.loads(r.read(25_000_000))
 def collect(now,old,fetcher=fetch):
  stamp=int(now.timestamp()*1000);dates=day_list(now);today=dates[1];local=now.astimezone(ET)
  prev=old.get("sources",{}) if old.get("schema")==1 else {};sources={};jobs=[]
