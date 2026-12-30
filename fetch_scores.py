@@ -48,7 +48,14 @@ def parse_espn(data,l,stamp):
   ty=c.get("status",{}).get("type") or e.get("status",{}).get("type") or {};detail=ty.get("shortDetail") or ty.get("description") or ty.get("name") or "Unknown";state=safe_state(ty.get("state"),safe(ty.get("name"))+" "+detail)
   id=str(e.get("id") or c.get("id") or "");url=next((safe_link(x.get("href"),id) for x in e.get("links",[]) if "summary" in x.get("rel",[]) and safe_link(x.get("href"),id)),None) or next((safe_link(x.get("href"),id) for x in e.get("links",[]) if safe_link(x.get("href"),id)),None)
   g=game(l,id,c.get("date") or e.get("date"),convert(sides["away"]),convert(sides["home"]),state,detail,stamp,e.get("season",{}).get("year"),url,any(re.search(r"playoff|championship|final|bowl",x.get("headline",""),re.I) for x in c.get("notes",[])))
-  if g:out.append(g)
+  if g:
+   if state=="post" and ty.get("completed") is True:
+    g["confirmed"]=True
+    g["phase"]=integer(e.get("season",{}).get("type"))
+    if l in ("UCL","UEL","UECL"):g["stage"]=safe(e.get("season",{}).get("slug"))
+    for side in ("away","home"):
+     if any(r.get("type")=="total" and r.get("abbreviation")=="Game" and record(r.get("summary"))==g[side]["record"] for r in sides[side].get("records",[])):g[side]["gameTotal"]=True
+   out.append(g)
  return out
 def parse_mlb(data,l,stamp):
  if not isinstance(data.get("dates"),list):raise ValueError("Invalid MLB response")
@@ -64,7 +71,15 @@ def parse_mlb(data,l,stamp):
    if state=="in" and line.get("currentInningOrdinal"):d=safe(line.get("inningState"))+" "+line["currentInningOrdinal"]
    id=str(e.get("gamePk",""));url="https://www.mlb.com/gameday/"+id if id.isdigit() else None
    g=game(l,id,e.get("gameDate"),cv(a),cv(h),state,d,stamp,e.get("season") or (e.get("gameDate","")[:4]),url,e.get("gameType") in ("F","D","L","W"))
-   if g:out.append(g)
+   if g:
+    if state=="post" and e.get("gameType")=="R" and st.get("abstractGameState")=="Final":
+     g["confirmed"]=True;g["phase"]=2
+     for side in ("away","home"):
+      lr=t[side].get("leagueRecord",{});ties=integer(lr.get("ties",0))
+      if g[side]["record"] and ties is not None and 0<=ties<=999:
+       if ties:g[side]["record"]+="-"+str(ties)
+       g[side]["gameTotal"]=True
+    out.append(g)
  return out
 def parse_standings(d,l):
  out={}
@@ -72,7 +87,7 @@ def parse_standings(d,l):
   if not isinstance(d.get("records"),list):raise ValueError("Invalid standings")
   for r in d["records"]:
    for e in r.get("teamRecords",[]):
-    n=integer(e.get("divisionRank"));s=integer(r.get("season"));id=e.get("team",{}).get("id")
+    n=integer(e.get("divisionRank"));s=integer(e.get("season") or r.get("season"));id=e.get("team",{}).get("id")
     if id and n and 1<=n<=8 and s:out[str(id)]={"type":"division","n":n,"season":s}
  else:
   if not isinstance(d.get("children"),list):raise ValueError("Invalid standings")
@@ -84,6 +99,88 @@ def parse_standings(d,l):
      if l in TABLES:out[str(id)]={"type":"table","n":n,"season":s}
      elif r.get("abbreviation") in ("AFC","NFC"):out[str(id)]={"type":"conference","n":n,"group":r["abbreviation"],"season":s}
  return out
+# Current tables are separate from event records and from curated game seeds.
+COLLEGE={"NCAAM":"basketball/mens-college-basketball","CFB":"football/college-football","NCAAB":"baseball/college-baseball"}
+def rows(doc):
+ for group in doc.get("children",[]):
+  yield from group.get("standings",{}).get("entries",[])
+  yield from rows(group)
+def standing_records(d,l,season,stamp):
+ out={}
+ if l in ("MLB","MiLB"):
+  for group in d.get("records",[]):
+   if group.get("standingsType")!="regularSeason":continue
+   for entry in group.get("teamRecords",[]):
+    ident=str(entry.get("team",{}).get("id",""))
+    if not ident.isdigit() or integer(entry.get("season"))!=season:continue
+    r=entry.get("leagueRecord",{})
+    v=[integer(r.get(k,0 if k=="ties" else None)) for k in ("wins","losses","ties")]
+    updated=epoch(entry.get("lastUpdated"))
+    if not updated or updated>stamp+60000 or any(n is None or n<0 or n>999 for n in v) or sum(v)!=integer(entry.get("gamesPlayed")):continue
+    out[ident]={"record":"-".join(str(n) for n in (v if v[-1] else v[:2])),"providerAt":updated}
+ else:
+  if integer(d.get("season",{}).get("year"))!=season:raise ValueError("Standings season")
+  for e in rows(d):
+   ident=str(e.get("team",{}).get("id",""))
+   totals=[s for s in e.get("stats",[]) if s.get("name")=="overall" and s.get("type")=="total"]
+   if not ident.isdigit() or len(totals)!=1:continue
+   s=totals[0];v=record(s.get("summary") or s.get("displayValue"))
+   if not v or s.get("displayValue",v)!=v or (l in TABLES and v.count("-")!=2):continue
+   out[ident]={"record":v}
+ if not out:raise ValueError("Missing overall records")
+ return out
+
+def poll_data(doc,season,stamp):
+ # AP first; ESPN may publish only Coaches for basketball. No CFP seeds.
+ for name,label in [("AP Top 25","AP"),("Coaches Poll","Coaches")]:
+  for p in doc.get("rankings",[]):
+   date=epoch(p.get("date"))
+   if p.get("name")!=name or not date or not stamp-35*86400000<=date<=stamp or integer(p.get("season",{}).get("year"))!=season:continue
+   ranks={}
+   for e in p.get("ranks",[]):
+    k=str(e.get("team",{}).get("id",""));n=integer(e.get("current"))
+    if k.isdigit() and n and 1<=n<=25:ranks[k]=n
+   if ranks:return {"label":label,"date":date,"ranks":ranks,"stamp":stamp,"season":season}
+ raise ValueError("No supported poll")
+
+def tables(games,previous,stamp,fetcher):
+ maps={};tasks=[]
+ for l in sorted({g["league"] for g in games}):
+  active=[g for g in games if g["league"]==l and g.get("season")]
+  if not active or l not in ("NFL","MLB","MiLB",*TABLES,*COLLEGE):continue
+  season=max(g["season"] for g in active)
+  finals=[g for g in active if g["season"]==season and g["state"]=="post" and g.get("confirmed")]
+  if l in COLLEGE and not finals:continue
+  old=previous.get(l) or {}
+  if old.get("season")!=season or not 0<=stamp-old.get("stamp",0)<48*3600000:old={}
+  latest=sorted(g["id"] for g in finals)
+  age=stamp-old.get("stamp",0)
+  if old and old.get("finals")==latest and age<(15 if latest else 120)*60000 and not old.get("failed"):
+   maps[l]=old;continue
+  tasks.append((l,season,latest,old))
+ def load(task):
+  l,season,latest,old=task
+  try:
+   if l in ("MLB","MiLB"):
+    url=STATS+"standings?leagueId="+("103,104" if l=="MLB" else "113")+"&season="+str(season)+"&standingsTypes=regularSeason"
+   else:
+    path=COLLEGE[l] if l in COLLEGE else "football/nfl" if l=="NFL" else "soccer/"+TABLES[l][0]
+    url="https://site.api.espn.com/apis/v2/sports/"+path+"/standings"
+   d=fetcher(url)
+   entry={"season":season,"stamp":stamp,"finals":latest,"places":{} if l in COLLEGE else parse_standings(d,l),"records":standing_records(d,l,season,stamp)}
+   if l in ("CFB","NCAAM"):
+    cached=old.get("poll",{})
+    if 0<=stamp-cached.get("stamp",0)<6*3600000:entry["poll"]=cached
+    else:
+     try:entry["poll"]=poll_data(fetcher(ROOT+COLLEGE[l]+"/rankings"),season,stamp)
+     except Exception:pass
+   return l,entry
+  except Exception:return l,dict(old,failed=True) if old else None
+ with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+  for l,row in pool.map(load,tasks):
+   if row:maps[l]=row
+ return maps
+
 def day_list(now):
  today=now.astimezone(ET).date()
  return [(today+dt.timedelta(days=n)).isoformat() for n in (-1,0,1)]
@@ -130,17 +227,7 @@ def collect(now,old,fetcher=fetch):
     failed.append(key)
     if prev.get(key) and stamp-prev[key].get("stamp",0)<48*3600000:sources[key]=prev[key]
  games=merge_games(sources.values())
- # Only standings for leagues in published schedule; cache two hours.
- maps={};seasons={}
- for g in games:
-  if g["season"] and g["league"] in ("NFL","MLB","MiLB",*TABLES):seasons[g["league"]]=g["season"]
- for l,season in seasons.items():
-  v=old.get("standings",{}).get(l);age=(stamp-v.get("stamp",0))/60000 if v else 1e9
-  if v and v.get("season")==season and age<120:maps[l]=v;continue
-  u=("https://site.api.espn.com/apis/v2/sports/"+("football/nfl" if l=="NFL" else "soccer/"+TABLES[l][0])+"/standings" if l in ("NFL",*TABLES) else STATS+"standings?leagueId="+("103,104" if l=="MLB" else "113")+"&season="+str(season)+"&standingsTypes=regularSeason")
-  try:maps[l]={"stamp":stamp,"season":season,"places":parse_standings(fetcher(u),l)}
-  except Exception:
-   if v and v.get("season")==season and age<48*60:maps[l]=v
+ maps=tables(games,old.get("standings",{}),stamp,fetcher)
  return {"schema":1,"asOf":stamp,"calendarZone":"America/New_York","dates":dates,"sources":sources,"standings":maps,"failed":failed}
 def main():
  path=pathlib.Path(sys.argv[1] if len(sys.argv)>1 else "scoreboard.json");old={}
@@ -152,3 +239,4 @@ def main():
  raw=json.dumps(data,separators=(",",":"),ensure_ascii=False);new=path.with_suffix(".tmp");new.write_text(raw+"\n");new.replace(path)
  print(f"{len(merge_games(data['sources'].values()))} unique games; {len(data['sources'])} sources; {len(data['failed'])} failed; {len(raw)} characters")
 if __name__=="__main__":main()
+
